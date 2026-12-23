@@ -1,0 +1,43 @@
+data_dir = "data"                       # results, logs and the resume file go here
+
+[game]
+url = "http://127.0.0.1:8765"           # the bridge server; BALATRO_URL overrides it
+token_file = "../token.txt"             # or set BALATRO_TOKEN (do that when running on another box)
+profile_slot = 2                        # the harness only plays on this profile; 0 = whichever is active
+# Optional crash recovery, only when the harness runs on the game PC:
+# restart_cmd = ["cmd", "/c", "taskkill /IM Balatro.exe /F & start steam://rungameid/2379780"]
+restart_cmd = []
+restart_after_s = 90
+
+[llm]
+base_url = "http://127.0.0.1:5000/v1"   # TabbyAPI 5000, LM Studio 1234, vLLM 8000, llama.cpp 8080
+model = ""                              # empty = the model the server has loaded
+api_key_env = "LLM_API_KEY"             # NAME of the environment variable that holds the key
+temperature = 0.6
+max_tokens = 4096                       # includes thinking; raise it if replies get cut off
+timeout_s = 300
+# Anything extra to put in the request, e.g. to switch Qwen's thinking off:
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+[run]
+deck = "red"                            # or a list to rotate through: ["red", "blue"]
+stake = 1
+seeds = []                              # e.g. ["ABCD1234", "EFGH5678"]: same seeds for every model = fair comparison
+auto_blinds = false                     # true = never offer blind skips, saves calls
+label = ""                              # shows in the report; change it when you change the prompt
+
+[context]
+max_prompt_tokens = 6000                # state message only; optional parts are dropped to fit
+recent_events = 8                       # how many past moves the model sees
+notes_max_chars = 600                   # the model's own notes, its only memory
+assist = true                           # list the best hands with calculated scores
+best_plays = 5
+deck_counts = true                      # what's left in the deck
+log_prompts = true                      # save every prompt and reply in data/runs
+
+[limits]
+max_attempts = 3                        # tries per decision before the rule bot makes the move
+max_fallbacks_in_a_row = 10             # then stop, rather than fill the results with bot play
+max_decisions_per_run = 1500
+llm_down_max_min = 60
+game_down_max_min = 30

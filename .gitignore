@@ -1,0 +1,28 @@
+# Secrets
+token.txt
+.env
+
+# Balatro's own source and third-party downloads: not ours to publish
+/game_src/
+/dl/
+
+# Runtime files written by the mod, server and bots
+/state.json
+/cmd.txt
+/reply.json
+/last_seq.txt
+*.log
+*.tmp
+/bot_log.jsonl
+/harness/data/
+
+# Local copies and build output
+/backup-v1/
+/AGENT_SKILL.md
+/Claude outputs/
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+.venv/
