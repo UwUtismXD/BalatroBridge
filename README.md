@@ -1,7 +1,19 @@
 # BalatroBridge
 
-A Balatro mod that lets programs play the game, plus the tools that use it: an HTTP server,
-a command-line client, a bot that plays by calculation, and a harness for LLM players.
+BalatroBridge lets LLMs play [Balatro](https://www.playbalatro.com).
+
+## Why it exists
+
+1. **Let LLMs play Balatro.** That was the reason for the project. The mod turns the game into
+   plain data, so a model can read the state as JSON and send back a move, with no screenshots or
+   clicking. The HTTP server, command-line client and agent skill grew around it.
+2. **Then an auto bot.** `bot.py` uses the same mod to play whole runs by calculation, with no AI
+   model involved.
+3. **Then a custom harness for testing.** `harness/` plays run after run with any OpenAI-compatible
+   LLM server and records the wins and losses, so models and prompts can be compared. It includes a
+   simple rule bot as a baseline.
+
+## How it fits together
 
 ```
 Balatro + mod  <->  state.json / cmd.txt / reply.json  <->  server.py  <->  client.py, harness, agents
