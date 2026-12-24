@@ -1,39 +1,51 @@
 #!/usr/bin/env python3
 """Command-line client for a Balatro Bridge server (standard library only).
 
-Env:
-  BALATRO_URL    base URL of the server, e.g. http://192.168.1.50:8765
-  BALATRO_TOKEN  shared secret from the server's token.txt
+First time only (checks the details, then saves them for every later command):
+  login URL TOKEN                e.g. login http://192.168.1.50:8765 abc123
+  logout                         forget the saved details
 
-Look:
-  state [--json]                 current game state
+They are saved in ~/.config/balatro-player.json (set BALATRO_CONFIG to use another file).
+BALATRO_URL and BALATRO_TOKEN environment variables override the saved values.
+The token is in token.txt, which the mod creates in its folder on the game PC.
+
+Playing (nearly everything you need):
+  state                          current game state
+  play 1,3,5                     a winning hand also cashes out and opens the shop
+  discard 2,4
+  next                           leave the shop and start the next blind
+  next skip                      leave the shop and skip that blind for its tag
+  do "MOVE; MOVE; ..."           several moves at once, e.g. do "sell 1; buy 2; next"
+
+Shop:
+  buy 1 | voucher:1 | booster:1            buyuse 2 (buy a consumable and use it)
+  sell 1 | consumable:1                    reroll
+
+Consumables, packs and order:
+  use IDX [CARDS]    e.g. use 1 3,4
+  pick IDX [CARDS]   e.g. pick 2 1,5       skippack
+  move AREA FROM TO  (AREA: joker, consumable, hand)
+
+In a list, numbers keep meaning what they mean in the last state you saw, even after a sale or
+purchase. Items you gain are numbered after the ones you had. The list stops if a move fails or
+something new appears (a pack, a reroll, new cards), and the rest isn't played.
+
+Rarely needed:
+  select 1,3 (preview a hand)    sort rank|suit
+  shopnext (leave the shop without starting the blind)    blind    skip    rerollboss    cashout
+  deck                           every card left in the deck
   wait PHASE[,PHASE] [--timeout N]
-  deck                           cards left in the deck
   collection [SET] [FILTER]      e.g. collection joker undiscovered
   profiles                       the three profile slots
-
-Hand:
-  play 1,3,5      discard 2,4      select 1,3 (preview the hand type only)
-  sort rank|suit  move AREA FROM TO   (AREA: joker, consumable, hand)
-
-Blinds and shop:
-  blind           skip             rerollboss       cashout
-  buy card:1 | voucher:1 | booster:1       buyuse 2 (buy a consumable and use it)
-  reroll          shopnext
-  sell 1          sell consumable:1
-
-Consumables and packs:
-  use IDX [CARDS]    e.g. use 1 3,4
-  pick IDX [CARDS]   e.g. pick 2 1,5
-  skippack
 
 Runs and profiles:
   newrun [deck=blue] [stake=1] [seed=ABC123] [challenge=ID] [force=1]
   continue        menu             dismiss (win screen / popups)
   loadprofile SLOT                 newprofile NAME [SLOT]
 
-Anything else:  raw ACTION [key=value ...]
-Add --json to any command for the full JSON.
+Anything else:  raw ACTION [key=value ...]   (does only that action, and never cashes out for you)
+The normal output has everything needed to play. For scripts, add --json (compact, empty
+fields left out) or --json-full (every field, very long).
 """
 import json
 import os
@@ -42,8 +54,21 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-URL = os.environ.get("BALATRO_URL", "http://127.0.0.1:8765").rstrip("/")
-TOKEN = os.environ.get("BALATRO_TOKEN", "")
+CONFIG = os.environ.get("BALATRO_CONFIG") or os.path.join(os.path.expanduser("~"), ".config", "balatro-player.json")
+
+
+def load_config():
+    try:
+        with open(CONFIG, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_cfg = load_config()
+URL = (os.environ.get("BALATRO_URL") or _cfg.get("url") or "http://127.0.0.1:8765").rstrip("/")
+TOKEN = os.environ.get("BALATRO_TOKEN") or _cfg.get("token") or ""
 SUITS = {"Spades": "S", "Hearts": "H", "Clubs": "C", "Diamonds": "D"}
 
 
@@ -64,6 +89,44 @@ def call(method, path, body=None, timeout=70):
             return {"error": "http_%d" % e.code}
     except Exception as e:
         return {"error": "connection_failed", "detail": str(e), "url": URL}
+
+
+# --- saved login ------------------------------------------------------------
+
+def login(args):
+    global URL, TOKEN
+    if len(args) != 2:
+        print("usage: login URL TOKEN")
+        return 2
+    URL, TOKEN = args[0].rstrip("/"), args[1].strip()
+    if "://" not in URL:
+        URL = "http://" + URL
+    r = call("GET", "/state", timeout=10)
+    # no_state means the token was accepted but the game isn't running, which is fine here.
+    if "error" in r and r["error"] != "no_state":
+        show_error(r)
+        print("Nothing saved.")
+        return 1
+    os.makedirs(os.path.dirname(os.path.abspath(CONFIG)), exist_ok=True)
+    tmp = CONFIG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"url": URL, "token": TOKEN}, f, indent=1)
+    os.replace(tmp, CONFIG)
+    print("Connected to %s. Login saved to %s" % (URL, CONFIG))
+    for k in ("BALATRO_URL", "BALATRO_TOKEN"):
+        if os.environ.get(k):
+            print("Note: %s is set in this shell and overrides the saved value. Unset it." % k)
+    return 0
+
+
+def logout():
+    try:
+        os.remove(CONFIG)
+        print("Saved login removed.")
+    except FileNotFoundError:
+        print("No saved login.")
+    return 0
 
 
 # --- printing ---------------------------------------------------------------
@@ -106,6 +169,43 @@ def fmt_item(c, prefix=""):
 
 def show_error(r):
     print("ERROR:", r.get("error"), r.get("hint") or r.get("detail") or "")
+    if r.get("error") in ("unauthorized", "connection_failed"):
+        print("Using %s, %s. To change it: login URL TOKEN" % (URL, "with a token" if TOKEN else "no token set"))
+
+
+def show_moves(r):
+    """What a list of moves did, and which moves weren't played."""
+    for m in r.get("moves") or []:
+        print("- %s: %s%s" % (m.get("move"), m.get("result"), " (%s)" % m["note"] if m.get("note") else ""))
+    if r.get("not_done"):
+        print("NOT PLAYED: the last %s move(s). Look at the new state and decide again." % r["not_done"])
+
+
+def show_draw_pile(cards):
+    suits = []
+    for suit in ("Spades", "Hearts", "Clubs", "Diamonds"):
+        got = [c for c in cards if c.get("suit") == suit]
+        suits.append("%s(%d) %s" % (SUITS[suit], len(got), " ".join(
+            {"Jack": "J", "Queen": "Q", "King": "K", "Ace": "A"}.get(c["value"], c["value"]) + extras(c) for c in got)))
+    print("left to draw: " + " | ".join(suits))
+
+
+DUPLICATES = ("consumeables", "hands_max")
+
+
+def slim(v):
+    """Drop empty and false fields, old duplicate names, and noise on plain playing cards."""
+    if isinstance(v, list):
+        return [slim(x) for x in v]
+    if not isinstance(v, dict):
+        return v
+    out = {k: slim(x) for k, x in v.items() if k not in DUPLICATES}
+    if "suit" in out:
+        for k in ("name", "set", "key", "nominal"):
+            out.pop(k, None)
+        if out.get("enh") == "c_base":
+            del out["enh"]
+    return {k: x for k, x in out.items() if x not in ("", None, [], {}) and x is not False}
 
 
 def show(s):
@@ -129,8 +229,17 @@ def show(s):
     if s.get("blind"):
         print("blind=%s score=%s/%s hands=%s discards=%s %s" % (
             s["blind"], s.get("score"), s.get("target"), s.get("hands_left"), s.get("discards_left"), s.get("blind_desc") or ""))
+    if s.get("hand_levels"):
+        lv = sorted(s["hand_levels"].items(), key=lambda kv: -kv[1]["chips"] * kv[1]["mult"])
+        print("levels: " + ", ".join("%s L%s %sx%s" % (k, h["level"], h["chips"], h["mult"]) for k, h in lv))
     if s.get("hand"):
         print("hand: " + "  ".join(fmt_card(c) for c in s["hand"]))
+    if s.get("best_hands"):
+        print("best hands (score before jokers): " + "; ".join("%s %s = %s%s" % (
+            b["hand"], ",".join(map(str, b["cards"])), b["score"], " BLOCKED BY THE BLIND" if b.get("blocked") else "")
+            for b in s["best_hands"]))
+    if s.get("draw_pile"):
+        show_draw_pile(s["draw_pile"])
     if s.get("selected"):
         x = s["selected"]
         print("selected: %s lvl %s = %s x %s, scoring cards %s%s" % (
@@ -145,12 +254,18 @@ def show(s):
         print("pack: %s, choose %s" % (s.get("pack_name"), s.get("pack_choices")))
         for c in s["pack"]:
             print(fmt_item(c))
-    if s.get("shop"):
-        print("shop (reroll $%s, %s free):" % (s.get("reroll_cost"), s.get("free_rerolls")))
-        for c in s["shop"]:
+    if s.get("shop") or s.get("shop_waiting"):
+        print("%s (reroll $%s, %s free):" % ("shop" if s.get("shop") else "shop, open again after this pack",
+                                             s.get("reroll_cost"), s.get("free_rerolls")))
+        for c in s.get("shop") or s["shop_waiting"]:
             print(fmt_item(c, c["kind"] + ":"))
-    if s.get("blind_choices") and s.get("phase") in ("BLIND_SELECT", "SHOP"):
-        print("blinds (on deck: %s):" % s.get("blind_on_deck"))
+    # Reminders at the moment they matter: agents tend to forget they can combine moves.
+    if s.get("shop_waiting"):
+        print('TIP: add your next moves to the last pick, e.g. do "pick 1; next" or do "pick 1; buy booster:1"')
+    elif s.get("shop"):
+        print('TIP: send the whole visit at once, e.g. do "sell 1; buy 2; next". A pack goes last: do "buy 2; buy booster:1"')
+    if s.get("blind_choices") and s.get("phase") in ("BLIND_SELECT", "SHOP", "PACK_OPEN"):
+        print("blinds (next: %s):" % (s.get("next_blind") or s.get("blind_on_deck")))
         for k in ("Small", "Big", "Boss"):
             b = s["blind_choices"].get(k)
             if b:
@@ -204,6 +319,20 @@ SIMPLE = {
 }
 
 
+def parse_list(text):
+    """The moves in "sell 1; buy 2; next". Raises ValueError with the part that isn't a move."""
+    moves = []
+    for part in filter(None, (p.strip() for p in text.split(";"))):
+        try:
+            parsed = parse(part.split())
+        except IndexError:
+            parsed = None
+        if not parsed or parsed[0] != "action":
+            raise ValueError(part)
+        moves.append(parsed[1])
+    return moves
+
+
 def parse(args):
     """Return ("query", name, params) or ("action", body). Raises IndexError on missing arguments."""
     cmd, rest = args[0].lower(), args[1:]
@@ -213,6 +342,8 @@ def parse(args):
         return ("query", cmd, dict(zip(("set", "filter"), rest)))
     if cmd in SIMPLE:
         return ("action", {"action": SIMPLE[cmd]})
+    if cmd == "next":
+        return ("action", {"action": "next", "skip": 1} if rest and rest[0].lower() == "skip" else {"action": "next"})
     if cmd in ("play", "discard", "select"):
         return ("action", {"action": cmd, "cards": rest[0]})
     if cmd == "sort":
@@ -259,8 +390,9 @@ SHOWERS = {"collection": show_collection, "profiles": show_profiles, "deck": sho
 def main(argv, request=None):
     """request(kind, name_or_body, params) can be swapped out; bridge.py does this to skip HTTP."""
     args = argv[1:]
-    as_json = "--json" in args
-    args = [a for a in args if a != "--json"]
+    full = "--json-full" in args
+    as_json = full or "--json" in args
+    args = [a for a in args if a not in ("--json", "--json-full")]
     timeout = 20.0
     if "--timeout" in args:
         i = args.index("--timeout")
@@ -270,6 +402,11 @@ def main(argv, request=None):
         print(__doc__)
         return 0
 
+    if args[0].lower() == "login":
+        return login(args[1:])
+    if args[0].lower() == "logout":
+        return logout()
+
     def http(kind, what, params=None):
         if kind == "state":
             return call("GET", "/state" + ("?" + urllib.parse.urlencode(params) if params else ""))
@@ -277,16 +414,31 @@ def main(argv, request=None):
             return call("GET", "/" + what + ("?" + urllib.parse.urlencode(params) if params else ""))
         return call("POST", "/action", what)
 
+    # The server plays lists of moves and passes empty screens. bridge.py talks to the mod's files, which can't.
+    turns = request is None
     request = request or http
     cmd = args[0].lower()
     shower = show
     if cmd in ("state", "show"):
-        r = request("state", None)
+        r = request("state", None, {"info": 1} if turns else None)
     elif cmd == "wait":
-        r = request("state", None, {"wait_phase": args[1] if len(args) > 1 else "SELECTING_HAND", "timeout": int(timeout)})
+        r = request("state", None, {"wait_phase": args[1] if len(args) > 1 else "SELECTING_HAND", "timeout": int(timeout),
+                                    **({"info": 1} if turns else {})})
+    elif cmd in ("do", "next") and not turns:
+        print("%r needs the mod's server; use client.py" % cmd)
+        return 2
     else:
         try:
-            parsed = parse(args)
+            if cmd == "do":
+                moves = parse_list(" ".join(args[1:]))
+                parsed = ("action", {"moves": moves}) if moves else None
+            else:
+                parsed = parse(args)
+                if turns and cmd != "raw" and parsed and parsed[0] == "action":
+                    parsed[1]["auto"] = True
+        except ValueError as e:
+            print("not a move: %r. Nothing was played; run with --help" % str(e))
+            return 2
         except IndexError:
             print("missing argument for %r; run with --help" % cmd)
             return 2
@@ -299,9 +451,12 @@ def main(argv, request=None):
         else:
             r = request("action", parsed[1])
             if not as_json and "state" in r:
+                show_moves(r)
                 r = dict(r["state"], result=r.get("result"))
-    if as_json:
+    if full:
         print(json.dumps(r, indent=1, ensure_ascii=False))
+    elif as_json:
+        print(json.dumps(slim(r), ensure_ascii=False, separators=(",", ":")))
     elif "error" in r:
         show_error(r)
     else:

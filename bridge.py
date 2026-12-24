@@ -2,7 +2,7 @@
 """Drive the BalatroBridge mod directly through its files, without the HTTP server.
 
 Takes the same commands as balatro-player/scripts/client.py (run with --help).
-Don't use it while server.py is handling a request: both write cmd.txt.
+Don't use it while an agent is playing over HTTP: both control the same game.
 
 Env: BALATRO_BOT_DIR  folder the mod uses (default: this script's folder)
 """
