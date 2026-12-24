@@ -195,6 +195,10 @@ class TurnTest(HostTest):
         self.assertEqual((r["result"], r["not_done"], s["phase"]), ("ok", 0, "SELECTING_HAND"), r)
         self.assertEqual((s["joker"], s["card"]), ("S1 J2 S2", "S3"))
         self.assertIn("best_hands", s)
+        lines = []
+        while "request: 6 moves" not in "".join(lines[-1:]):
+            lines.append(self.proc.stdout.readline())
+        self.assertIn("request: 6 moves -> ok, 0 not played", lines[-1])
 
     def test_card_already_gone(self):
         r, s = self.play("shop", {"action": "sell", "idx": 1}, {"action": "sell", "idx": 1}, {"action": "next"})

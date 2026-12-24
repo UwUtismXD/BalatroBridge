@@ -133,6 +133,8 @@ local function new(o)
     local s, age = o.state()
     out.state = with_meta(s, age, out.timed_out, true)
     out.timed_out = nil
+    -- One line per request, so the log shows how many an AI needed.
+    o.log(("request: %d moves -> %s, %d not played"):format(#job.moves, out.result, out.not_done))
     reply(job.c, 200, out)
   end
 

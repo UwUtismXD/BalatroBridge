@@ -259,6 +259,11 @@ def show(s):
                                              s.get("reroll_cost"), s.get("free_rerolls")))
         for c in s.get("shop") or s["shop_waiting"]:
             print(fmt_item(c, c["kind"] + ":"))
+    # Reminders at the moment they matter: agents tend to forget they can combine moves.
+    if s.get("shop_waiting"):
+        print('TIP: add your next moves to the last pick, e.g. do "pick 1; next" or do "pick 1; buy booster:1"')
+    elif s.get("shop"):
+        print('TIP: send the whole visit at once, e.g. do "sell 1; buy 2; next". A pack goes last: do "buy 2; buy booster:1"')
     if s.get("blind_choices") and s.get("phase") in ("BLIND_SELECT", "SHOP", "PACK_OPEN"):
         print("blinds (next: %s):" % (s.get("next_blind") or s.get("blind_on_deck")))
         for k in ("Small", "Big", "Boss"):

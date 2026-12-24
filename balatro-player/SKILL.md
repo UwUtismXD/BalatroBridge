@@ -64,6 +64,11 @@ moves you're sure of and send them together. A round usually takes a few hands p
   after you sell or buy something. Items you gain are numbered after the ones you had.
 - **A list stops early** if a move fails, or if something appears that you haven't seen: a pack, a reroll or
   new cards. The reply says what was done and what wasn't. So put `reroll` and `buy booster:1` last.
+- **A shop visit is 1 turn, plus 1 for each pack or reroll.** Picking from a pack shows nothing new, so never
+  send a last `pick` alone. With two packs, that's three turns:
+  1. `do "sell 1; buy 2; buy booster:1"`
+  2. `do "pick 3; buy booster:1"`. The first pack is gone, so use the numbers in the shop list shown with this one
+  3. `do "pick 1; next"`
 - To reroll the boss (needs a voucher), leave with `shopnext`, then `rerollboss`.
 
 If `OVERLAY` shows `win`, you beat the run: `dismiss` continues into endless mode, `menu` leaves.
