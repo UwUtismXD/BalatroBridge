@@ -10,7 +10,8 @@ send one action, and get the new state back. There are no screenshots or clicks.
 
 ## Connect
 
-Ask the human for the server address and token if you don't have them:
+The server runs inside the game, so it's up whenever the game is. Ask the human for the address and
+token if you don't have them (the mod saves the token in `token.txt` in its folder on the game PC):
 
 ```bash
 export BALATRO_URL=http://<host-ip>:8765
@@ -22,8 +23,8 @@ python3 scripts/client.py state
 `--help` for every command, or add `--json` for the raw data. To call the API directly, see
 `references/api.md`.
 
-If the client reports `game_not_responding` or `STALE`, the game is closed or the mod isn't
-loaded. Stop and tell the human instead of retrying.
+If the client reports `connection_failed`, `game_not_responding` or `STALE`, the game is closed, has
+crashed, or the mod isn't loaded. Stop and tell the human instead of retrying.
 
 ## Ground rules
 

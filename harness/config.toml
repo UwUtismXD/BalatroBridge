@@ -1,7 +1,7 @@
 data_dir = "data"                       # results, logs and the resume file go here
 
 [game]
-url = "http://127.0.0.1:8765"           # the bridge server; BALATRO_URL overrides it
+url = "http://127.0.0.1:8765"           # the mod's server; BALATRO_URL overrides it
 token_file = "../token.txt"             # or set BALATRO_TOKEN (do that when running on another box)
 profile_slot = 2                        # the harness only plays on this profile; 0 = whichever is active
 # Optional crash recovery, only when the harness runs on the game PC:

@@ -1,4 +1,4 @@
-# Balatro Bridge API reference (bridge 2.0)
+# Balatro Bridge API reference (bridge 2.1)
 
 Contents: requests, actions, errors, state fields, game tables.
 
@@ -72,7 +72,7 @@ or send `"wait": false` for an immediate reply and poll `/state` until `busy` is
 | `err:...` | a bug in the mod: report it to the human with the text |
 
 HTTP errors look like `{"error": "...", "hint": "..."}`: 401 bad token, 400 bad request,
-503 game not running or another action in progress, 504 the mod didn't answer.
+503 game still loading or another action in progress. No connection at all means the game is closed.
 
 ## State fields
 

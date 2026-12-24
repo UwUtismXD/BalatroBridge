@@ -3,7 +3,7 @@
 
 Env:
   BALATRO_URL    base URL of the server, e.g. http://192.168.1.50:8765
-  BALATRO_TOKEN  shared secret from the server's token.txt
+  BALATRO_TOKEN  shared secret from token.txt, which the mod creates
 
 Look:
   state [--json]                 current game state

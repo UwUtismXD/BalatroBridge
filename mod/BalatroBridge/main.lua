@@ -1,4 +1,4 @@
--- Balatro Bridge 2.0: file-based control bridge for automation.
+-- Balatro Bridge 2: control bridge for automation, over HTTP (server.lua) or files.
 --
 -- Files, all inside DIR:
 --   state.json    game state, rewritten about every 0.2s
@@ -6,8 +6,13 @@
 --   reply.json    answer to query actions (collection, profiles, deck)
 --   last_seq.txt  last accepted seq, so a restart never replays a command
 --   bridge.log    action log
+--   token.txt     the HTTP server's access token, created on first start
 --
--- DIR comes from the BALATRO_BOT_DIR environment variable, else the default below.
+-- Environment variables, all optional:
+--   BALATRO_BOT_DIR  DIR (default below)
+--   BALATRO_HOST     address the server listens on (default 0.0.0.0 = whole LAN)
+--   BALATRO_PORT     port (default 8765, 0 turns the server off)
+--   BALATRO_TOKEN    access token to use instead of token.txt
 
 local DEFAULT_DIR = "C:/Projects/balatro-bot"
 
@@ -19,8 +24,9 @@ local CMD_PATH   = DIR .. "/cmd.txt"
 local REPLY_PATH = DIR .. "/reply.json"
 local LOG_PATH   = DIR .. "/bridge.log"
 local SEQ_PATH   = DIR .. "/last_seq.txt"
+local TOKEN_PATH = DIR .. "/token.txt"
 
-local BRIDGE_VERSION = "2.0.1"
+local BRIDGE_VERSION = "2.1.0"
 local WAIT_READY = 10  -- seconds a command waits for animations before giving up
 
 ------------------------------------------------------------------------
@@ -535,11 +541,13 @@ end
 
 local function write_state()
   if not (G and G.STATES and G.STAGES) then return end
-  write_file(STATE_PATH, encode(build_state()))
+  B.state = build_state()
+  B.state_at = love.timer.getTime()
+  write_file(STATE_PATH, encode(B.state))
 end
 
 ------------------------------------------------------------------------
--- queries: collection, profiles, deck (answered through reply.json)
+-- queries: collection, profiles, deck (answered over HTTP or through reply.json)
 ------------------------------------------------------------------------
 
 local FAKE_ZERO = { "bonus", "perma_bonus", "perma_x_chips", "perma_mult", "perma_x_mult", "perma_h_chips",
@@ -1165,11 +1173,7 @@ local function do_action(c)
   local a = c.action
   if not a or a == "" then return "no_action" end
   if QUERIES[a] then
-    local res, data = QUERIES[a](c)
-    if data then
-      if not write_file(REPLY_PATH, encode({ seq = c.seq, data = data })) then return "cannot_write_reply" end
-    end
-    return res
+    return QUERIES[a](c)
   end
   if not A[a] then return "unknown_action:" .. tostring(a) end
   local overlay = overlay_kind()
@@ -1216,7 +1220,11 @@ end
 -- main loop
 ------------------------------------------------------------------------
 
-local function finish(c, result)
+-- cb(result, data) answers a command from the server. Commands from cmd.txt have none.
+local function finish(c, result, data, cb)
+  if data and not cb and not write_file(REPLY_PATH, encode({ seq = c.seq, data = data })) then
+    result = "cannot_write_reply"
+  end
   B.pending = nil
   B.seq = c.seq
   B.result = result
@@ -1224,6 +1232,7 @@ local function finish(c, result)
   log("seq " .. tostring(c.seq) .. " " .. tostring(c.action) .. " -> " .. result)
   local ok, err = pcall(write_state)
   if not ok then log("state error: " .. tostring(err)) end
+  if cb then cb(result, data) end
 end
 
 local function step_pending(dt)
@@ -1234,16 +1243,16 @@ local function step_pending(dt)
     local why = busy_reason()
     if why ~= "" and not (why == "pack_opening" and p.cmd.action == "skip_booster" and expired) then
       if not expired then return end
-      if why ~= "events" then return finish(p.cmd, "busy:" .. why) end
+      if why ~= "events" then return finish(p.cmd, "busy:" .. why, nil, p.cb) end
     end
   end
-  local ok, res = pcall(do_action, p.cmd)
+  local ok, res, data = pcall(do_action, p.cmd)
   res = ok and tostring(res) or ("err:" .. tostring(res))
   if res:sub(1, 5) == "WAIT:" then
     if not expired then return end
     res = "busy:" .. res:sub(6)
   end
-  finish(p.cmd, res)
+  finish(p.cmd, res, data, p.cb)
 end
 
 local function tick(dt)
@@ -1265,22 +1274,95 @@ local function tick(dt)
     end
     if B.pending then step_pending(passed) end
   end
-  if B.wt >= 0.2 then
+  if B.wt >= 0.2 or (B.state_at and love.timer.getTime() - B.state_at > 1) then
     B.wt = 0
     write_state()
   end
 end
 
+------------------------------------------------------------------------
+-- HTTP server
+------------------------------------------------------------------------
+
+-- 48 hex digits from the operating system's secure random source.
+local function random_token()
+  local bytes
+  if package.config:sub(1, 1) == "\\" then
+    local ffi = require("ffi")
+    ffi.cdef("long __stdcall BCryptGenRandom(void *alg, unsigned char *buf, unsigned long len, unsigned long flags);")
+    local buf = ffi.new("unsigned char[24]")
+    assert(ffi.load("bcrypt").BCryptGenRandom(nil, buf, 24, 2) == 0, "BCryptGenRandom failed")
+    bytes = ffi.string(buf, 24)
+  else
+    local f = assert(io.open("/dev/urandom", "rb"))
+    bytes = f:read(24)
+    f:close()
+  end
+  return (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+local function load_token()
+  local token = (os.getenv("BALATRO_TOKEN") or ""):match("%S+")
+  if token then return token, "BALATRO_TOKEN" end
+  token = (read_file(TOKEN_PATH) or ""):match("%S+")
+  if not token then
+    token = random_token()
+    assert(write_file(TOKEN_PATH, token .. "\n"), "can't write " .. TOKEN_PATH)
+  end
+  return token, TOKEN_PATH
+end
+
+local server
+local function start_server()
+  local port = tonumber(os.getenv("BALATRO_PORT") or "") or 8765
+  if port == 0 then return log("server is off (BALATRO_PORT=0)") end
+  local host = os.getenv("BALATRO_HOST")
+  local token, source = load_token()
+  local http_n = 0
+  server = assert(SMODS.load_file("server.lua"))().new({
+    host = (host and host ~= "") and host or "0.0.0.0", port = port, token = token,
+    encode = encode, decode = JSON.decode, arr = arr, log = log,
+    state = function()
+      if B.state then return B.state, love.timer.getTime() - B.state_at end
+    end,
+    submit = function(cmd, cb)
+      if B.pending then return false end
+      http_n = http_n + 1
+      cmd.seq = "http" .. os.time() .. "-" .. http_n
+      B.pending = { cmd = cmd, waited = 0, cb = cb }
+      return true
+    end,
+  })
+  log("server token is in " .. source)
+
+  -- The crash screen stops updates, so hang up instead of leaving clients waiting.
+  local on_crash = love.errorhandler
+  if on_crash then
+    love.errorhandler = function(...)
+      pcall(server.close)
+      return on_crash(...)
+    end
+  end
+end
+
 log("main.lua loaded (bridge " .. BRIDGE_VERSION .. ", dir " .. DIR .. ")")
+
+local started, start_err = pcall(start_server)
+if not started then log("ERROR: server not started: " .. tostring(start_err)) end
+
+local function guarded(fn, dt)
+  local ok, err = pcall(fn, dt)
+  if not ok then
+    B.errors = B.errors + 1
+    if B.errors <= 20 then log("tick error: " .. tostring(err)) end
+  end
+end
 
 if love and love.update then
   local orig = love.update
   love.update = function(dt)
-    local ok, err = pcall(tick, dt)
-    if not ok then
-      B.errors = B.errors + 1
-      if B.errors <= 20 then log("tick error: " .. tostring(err)) end
-    end
+    guarded(tick, dt)
+    if server then guarded(server.step) end
     return orig(dt)
   end
   log("love.update hooked")

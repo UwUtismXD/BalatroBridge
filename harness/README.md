@@ -1,15 +1,15 @@
 # Balatro harness
 
 Plays Balatro run after run with any OpenAI-compatible LLM server and records wins and losses.
-It replaces the agent + skill setup. `server.py` and the mod are used as they are.
+It replaces the agent + skill setup. It connects to the server inside the mod.
 
 ```
-Balatro + mod  <->  server.py  <->  harness.py  <->  your LLM server
+Balatro + mod  <->  harness.py  <->  your LLM server
 ```
 
 ## Use
 
-1. Start Balatro and `uv run server.py`, as before. No other agent may be playing.
+1. Start Balatro with the mod. No other agent may be playing.
 2. Set `llm.base_url` in `config.toml`. If the server needs a key, put it in the `LLM_API_KEY` environment variable.
 3. From this folder:
 

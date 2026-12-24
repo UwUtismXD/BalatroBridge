@@ -2,10 +2,10 @@
   "id": "BalatroBridge",
   "name": "Balatro Bridge",
   "author": ["melin"],
-  "description": "Local file-based control bridge for automation (state.json out, cmd.txt in): play, packs, consumables, profiles, collection",
+  "description": "Control bridge for automation, over a built-in HTTP server or local files: play, packs, consumables, profiles, collection",
   "prefix": "bridge",
   "main_file": "main.lua",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "dependencies": [],
   "priority": 0
 }

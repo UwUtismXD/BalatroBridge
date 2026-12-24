@@ -1,4 +1,4 @@
-"""HTTP client for the Balatro Bridge server (server.py in the parent folder)."""
+"""HTTP client for the Balatro Bridge server, which runs inside the mod."""
 import json
 import os
 import time
@@ -22,7 +22,7 @@ def load_token(cfg, base_dir):
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return f.read().strip()
-    raise Stop("No bridge token. Set BALATRO_TOKEN, or point game.token_file at the server's token.txt.")
+    raise Stop("No bridge token. Set BALATRO_TOKEN, or point game.token_file at the mod's token.txt.")
 
 
 class Game:
