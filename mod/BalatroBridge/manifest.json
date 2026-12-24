@@ -5,7 +5,7 @@
   "description": "Control bridge for automation, over a built-in HTTP server or local files: play, packs, consumables, profiles, collection",
   "prefix": "bridge",
   "main_file": "main.lua",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "dependencies": [],
   "priority": 0
 }

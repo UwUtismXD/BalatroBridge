@@ -39,7 +39,7 @@ The Python tools use only the standard library.
 
 1. Copy `mod/BalatroBridge` into `%APPDATA%\Balatro\Mods`.
 2. Tell the mod where this folder is: set the `BALATRO_BOT_DIR` environment variable to its full
-   path, or edit `DEFAULT_DIR` at the top of `main.lua`.
+   path, or edit `DEFAULT_DIR` at the top of `main.lua`. Do this again if you move the folder.
 3. Start Balatro. The server starts with it, and `state.json` and `token.txt` appear in this folder.
 
 ### The token
@@ -58,12 +58,17 @@ uv run bot.py
 uv run bot.py --stats
 ```
 
-Or play from the command line. Set `BALATRO_TOKEN` to the contents of `token.txt` first, and
-`BALATRO_URL` if the game is on another machine:
+Or play from the command line. Log in once with the contents of `token.txt`, using the game PC's address
+if it's another machine:
 
 ```
+uv run client.py login http://127.0.0.1:8765 <token>
 uv run client.py state
+uv run client.py do "sell 1; buy 2; next"
 ```
+
+`do` plays several moves in one go, `next` goes from the shop straight into the next blind, and winning a
+hand cashes out by itself. That keeps the number of turns an AI needs low.
 
 `uv run client.py --help` lists every command.
 
@@ -93,7 +98,7 @@ uv run tests/test_server.py
 ```
 
 These test the mod's server with the Lua that ships with Balatro, so Balatro and Steamodded have to be
-installed (Windows only).
+installed (Windows only). To run them elsewhere, see the top of the file.
 
 ## License
 

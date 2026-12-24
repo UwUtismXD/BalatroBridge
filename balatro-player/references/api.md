@@ -1,4 +1,4 @@
-# Balatro Bridge API reference (bridge 2.1)
+# Balatro Bridge API reference (bridge 2.2)
 
 Contents: requests, actions, errors, state fields, game tables.
 
@@ -15,9 +15,34 @@ All requests except `/health` need `Authorization: Bearer <token>` (or `X-API-Ke
 | `GET /profiles` | the three profile slots |
 | `GET /deck` | every card you own; `in_deck` says whether it can still be drawn. Not in draw order |
 | `POST /action` | body `{"action": "...", ...params}`, returns `{"result": "...", "state": {...}}` |
+| `POST /action` | body `{"moves": [{"action": "...", ...}, ...]}`: up to 20 moves in one request, see below |
 
-`POST /action` waits for animations before replying (up to about 45s). Set your HTTP timeout to 70s,
+Add `info=1` to `/state` for `best_hands` and `draw_pile`. Lists of moves always include them.
+
+`POST /action` waits for animations before replying (up to about a minute). Set your HTTP timeout to 70s,
 or send `"wait": false` for an immediate reply and poll `/state` until `busy` is empty.
+
+## Lists of moves
+
+```json
+{"moves": [{"action": "sell", "idx": 1}, {"action": "buy", "idx": 2}, {"action": "next"}]}
+```
+
+returns
+
+```json
+{"result": "ok", "not_done": 0, "state": {},
+ "moves": [{"move": "sell 1", "result": "ok"}, {"move": "buy 2", "result": "ok"}, {"move": "next", "result": "ok"}]}
+```
+
+- Numbers mean what they meant when the list started. Items gained on the way are numbered after those.
+- `next` works only here. It leaves the shop and starts the next blind, or skips it with `"skip": 1`.
+- Cashing out and closing unlock popups happen by themselves.
+- One action with `"auto": true` is treated as a list of one. Without it, an action does only what it says.
+- The list stops at the first move that fails, and `result` is its reason. It also stops with `stopped:<why>`
+  when something new appears: `new_cards`, a phase like `PACK_OPEN`, `overlay_win`, or `out_of_time`.
+  `not_done` counts the moves that weren't played.
+- A move's `note` has the score of a hand and the money cashed out.
 
 ## Actions
 
@@ -65,6 +90,9 @@ or send `"wait": false` for an immediate reply and poll `/state` until `busy` is
 | `cannot_use_now` | conditions not met, e.g. no free slot or no valid joker |
 | `no_space` | no free joker or consumable slot |
 | `too_expensive`, `no_shop_card`, `cannot_sell` | shop problem (`cannot_sell` includes eternal jokers) |
+| `stopped:...` | the moves so far worked, but something new appeared. The rest of the list wasn't played |
+| `already_gone:...` | an earlier move in the list used up that card |
+| `cannot_leave:PHASE`, `cannot_skip_boss` | `next` isn't possible here |
 | `cannot_play`, `cannot_discard`, `no_discards_left` | the game has that button disabled |
 | `saved_game_exists:...` | continue it, or get permission to use `force=1` |
 | `deck_locked`, `stake_locked`, `challenge_locked` | not unlocked on this profile |
@@ -87,7 +115,10 @@ HTTP errors look like `{"error": "...", "hint": "..."}`: 401 bad token, 400 bad 
 `selected` `{hand, level, chips, mult, scoring[], blocked_by_blind}` for the highlighted cards.
 `selected` shows base values before card chips and jokers.
 
-**Blinds:** `blind_on_deck`, `can_reroll_boss`, `blind_choices.{Small,Big,Boss}`
+**Extra info for players:** `best_hands[]` `{hand, cards[], score, blocked}`, best first, scored before jokers.
+`draw_pile[]`: the cards left to draw, not in draw order.
+
+**Blinds:** `next_blind`, `blind_on_deck` (only right on the blind screen), `can_reroll_boss`, `blind_choices.{Small,Big,Boss}`
 `{name, chips, dollars, desc, state, skip_tag}`.
 
 **Card lists:**
@@ -96,7 +127,8 @@ HTTP errors look like `{"error": "...", "hint": "..."}`: 401 bad token, 400 bad 
   Face-down cards only have `facedown: true`.
 - `jokers[]`, `consumables[]`: `i, name, key, set, desc, edition, stickers[], sell, debuff, targets`
 - `shop[]`: the same plus `kind` and `cost`. Also `reroll_cost`, `free_rerolls`.
-- `pack[]`: the same, or playing-card fields in a Standard Pack. Also `pack_name`, `pack_choices`.
+- `pack[]`: the same, or playing-card fields in a Standard Pack. Also `pack_name`, `pack_choices`,
+  and `shop_waiting[]` if the shop is still open behind the pack.
 
 `desc` is the game's own text with current values. It can be empty while `busy` is set.
 

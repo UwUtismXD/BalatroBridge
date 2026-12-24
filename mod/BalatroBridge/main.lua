@@ -14,7 +14,7 @@
 --   BALATRO_PORT     port (default 8765, 0 turns the server off)
 --   BALATRO_TOKEN    access token to use instead of token.txt
 
-local DEFAULT_DIR = "C:/Projects/balatro-bot"
+local DEFAULT_DIR = "C:/Projects/AI/balatro-bot"
 
 local env_dir = os.getenv("BALATRO_BOT_DIR")
 local DIR = ((env_dir and env_dir ~= "") and env_dir or DEFAULT_DIR):gsub("\\", "/"):gsub("/+$", "")
@@ -26,7 +26,7 @@ local LOG_PATH   = DIR .. "/bridge.log"
 local SEQ_PATH   = DIR .. "/last_seq.txt"
 local TOKEN_PATH = DIR .. "/token.txt"
 
-local BRIDGE_VERSION = "2.1.0"
+local BRIDGE_VERSION = "2.2.0"
 local WAIT_READY = 10  -- seconds a command waits for animations before giving up
 
 ------------------------------------------------------------------------
@@ -269,6 +269,14 @@ local function overlay_kind()
   return "popup"
 end
 
+-- True for the game's "new unlock" popup, as opposed to a menu the human opened.
+local function is_unlock_popup()
+  return try(function()
+    local back = G.OVERLAY_MENU:get_UIE_by_ID("overlay_menu_back_button")
+    return back ~= nil and back.config.button == "continue_unlock"
+  end, false)
+end
+
 local function in_pack()
   local s, S = G.STATE, G.STATES
   return s == S.SMODS_BOOSTER_OPENED or s == S.TAROT_PACK or s == S.PLANET_PACK
@@ -441,6 +449,7 @@ local function build_state()
     overlay = overlay_kind(),
     busy = busy_reason(),
   }
+  if t.overlay == "popup" then t.unlock_popup = is_unlock_popup() end
   t.phase = "?"
   for k, v in pairs(G.STATES) do if v == G.STATE then t.phase = k end end
   if G.STAGE == G.STAGES.MAIN_MENU and G.STATE == G.STATES.MENU then t.phase = "MAIN_MENU" end
@@ -473,6 +482,12 @@ local function build_state()
     t.blind_desc = g.blind.disabled and "(disabled)" or blind_desc(bdef)
   end
   t.blind_on_deck = g.blind_on_deck or ""
+  -- blind_on_deck is only updated on the blind screen. This is right in the shop too.
+  t.next_blind = "Boss"
+  for _, slot in ipairs({ "Big", "Small" }) do
+    local st = rr.blind_states and rr.blind_states[slot]
+    if st ~= "Defeated" and st ~= "Skipped" and st ~= "Hide" then t.next_blind = slot end
+  end
   t.hands_left = num(cr.hands_left)
   t.discards_left = num(cr.discards_left)
   t.hands_played = num(cr.hands_played)
@@ -496,8 +511,10 @@ local function build_state()
   t.consumables = area_info(G.consumeables, { desc = desc, sell = true })
   t.consumeables = t.consumables
 
+  -- The shop stays open behind a pack bought there: list it as shop_waiting.
   local shop = arr()
-  if G.STATE == G.STATES.SHOP then
+  local waiting = in_pack() and G.shop ~= nil
+  if G.STATE == G.STATES.SHOP or waiting then
     for _, src in ipairs({ { "card", G.shop_jokers }, { "voucher", G.shop_vouchers }, { "booster", G.shop_booster } }) do
       for _, c in ipairs(area_info(src[2], { desc = desc, cost = true })) do
         c.kind = src[1]
@@ -505,7 +522,8 @@ local function build_state()
       end
     end
   end
-  t.shop = shop
+  t.shop = waiting and arr() or shop
+  if waiting then t.shop_waiting = shop end
 
   t.pack = arr()
   t.pack_choices = 0
@@ -777,6 +795,65 @@ local function query_deck()
     cards[#cards + 1] = t
   end
   return "ok", { total = #cards, left = #G.deck.cards, facedown_in_hand = hidden, cards = cards }
+end
+
+------------------------------------------------------------------------
+-- extra info for players: best hands and what's left to draw
+------------------------------------------------------------------------
+
+local best_hands = assert(SMODS.load_file("hands.lua"))().best
+
+local function get_best_hands()
+  local blind = G.GAME.blind
+  local boss = blind and not blind.disabled and blind or nil
+  local limits = boss and boss.debuff or {}
+  return best_hands(G.hand.cards, {
+    evaluate = evaluate_poker_hand, order = G.handlist, levels = G.GAME.hands, num = num, arr = arr,
+    splash = next(find_joker("Splash")) ~= nil,
+    halve = boss and boss.name == "The Flint" or false,
+    min = limits.h_size_ge, max = limits.h_size_le,
+    blocked = function(cards, results, hand)
+      if not boss then return false end
+      -- The last argument means "only checking", like the game's own warning when cards are selected.
+      local triggered = blind.triggered
+      local ok, res = pcall(blind.debuff_hand, blind, cards, results, hand, true)
+      blind.triggered = triggered
+      return ok and res and true or false
+    end,
+  })
+end
+
+local function player_info()
+  local info = {}
+  if G.STAGE ~= G.STAGES.RUN or busy_reason() ~= "" or overlay_kind() ~= "" then return info end
+  if not (G.hand and G.hand.cards and G.hand.cards[1]) then return info end
+  if G.STATE == G.STATES.SELECTING_HAND then info.best_hands = try(get_best_hands) end
+  if G.STATE == G.STATES.SELECTING_HAND or in_pack() then
+    info.draw_pile = try(function()
+      local _, deck = query_deck()
+      local left = arr()
+      for _, c in ipairs(deck.cards) do if c.in_deck then left[#left + 1] = c end end
+      return left
+    end)
+  end
+  return info
+end
+
+-- The game's own card objects, for keeping track of them while a list of moves runs.
+local function card_areas()
+  local out = {}
+  if G.STAGE ~= G.STAGES.RUN then return out end
+  local function add(name, area) if area and area.cards then out[name] = area.cards end end
+  add("hand", G.hand)
+  add("joker", G.jokers)
+  add("consumable", G.consumeables)
+  if G.shop then
+    add("card", G.shop_jokers)
+    add("voucher", G.shop_vouchers)
+    add("booster", G.shop_booster)
+  end
+  if in_pack() then add("pack", G.pack_cards) end
+  return out
 end
 
 local QUERIES = { collection = query_collection, profiles = query_profiles, deck = query_deck }
@@ -1322,6 +1399,7 @@ local function start_server()
   server = assert(SMODS.load_file("server.lua"))().new({
     host = (host and host ~= "") and host or "0.0.0.0", port = port, token = token,
     encode = encode, decode = JSON.decode, arr = arr, log = log,
+    turns = assert(SMODS.load_file("turns.lua"))(), areas = card_areas, info = player_info,
     state = function()
       if B.state then return B.state, love.timer.getTime() - B.state_at end
     end,

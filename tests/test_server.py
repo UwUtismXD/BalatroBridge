@@ -6,6 +6,9 @@
 Tests the mod's HTTP server using the Lua and network libraries that ship with Balatro, so the
 game has to be installed (Windows only) but not running. Set BALATRO_GAME_DIR and BALATRO_MODS_DIR
 if they aren't in the usual places.
+
+Without the game: set BALATRO_LUA to a LuaJIT or Lua 5.1 program that has LuaSocket, and
+BALATRO_JSON_LUA to a copy of Steamodded's json.lua.
 """
 import ctypes
 import http.client
@@ -22,6 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GAME = Path(os.environ.get("BALATRO_GAME_DIR") or r"C:\Program Files (x86)\Steam\steamapps\common\Balatro")
 MODS = Path(os.environ.get("BALATRO_MODS_DIR") or os.path.expandvars(r"%APPDATA%\Balatro\Mods"))
+
+
+LUA = os.environ.get("BALATRO_LUA")
 
 
 def run_lua(script, *args):
@@ -45,6 +51,8 @@ def run_lua(script, *args):
 
 
 def json_lua():
+    if os.environ.get("BALATRO_JSON_LUA"):
+        return Path(os.environ["BALATRO_JSON_LUA"])
     return next(MODS.glob("*/libs/json/json.lua"), None)
 
 
@@ -54,8 +62,8 @@ def free_port():
         return s.getsockname()[1]
 
 
-@unittest.skipUnless((GAME / "love.dll").exists() and json_lua(), "Balatro or Steamodded not found")
-class ServerTest(unittest.TestCase):
+@unittest.skipUnless((LUA or (GAME / "love.dll").exists()) and json_lua(), "Balatro or Steamodded not found")
+class HostTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.port = free_port()
@@ -63,9 +71,9 @@ class ServerTest(unittest.TestCase):
 
     @classmethod
     def start(cls):
-        cls.proc = subprocess.Popen(
-            [sys.executable, __file__, "--host", str(ROOT).replace("\\", "/"), str(cls.port), str(json_lua())],
-            stdout=subprocess.PIPE, text=True)
+        host = [LUA, str(ROOT / "tests" / "server_host.lua")] if LUA else [sys.executable, __file__, "--host"]
+        cls.proc = subprocess.Popen(host + [str(ROOT).replace("\\", "/"), str(cls.port), str(json_lua())],
+                                    stdout=subprocess.PIPE, text=True)
         cls.first_line = cls.proc.stdout.readline()
 
     @classmethod
@@ -84,6 +92,8 @@ class ServerTest(unittest.TestCase):
         c.close()
         return out
 
+
+class ServerTest(HostTest):
     def test_auth(self):
         self.assertEqual(self.call("GET", "/health", token=None)[1]["game_responding"], True)
         for bad in (None, "wrong", "secreT", "secret2"):
@@ -168,6 +178,78 @@ class ServerTest(unittest.TestCase):
         self.addCleanup(Other.tearDownClass)
         self.assertIn("ERROR: server can't use", Other.first_line)
         self.assertIn("listening", Other.proc.stdout.readline())
+
+
+class TurnTest(HostTest):
+    """Lists of moves, against the tiny game in server_host.lua."""
+
+    def play(self, scenario, *moves, **extra):
+        self.call("POST", "/action", {"action": "new_run", "scenario": scenario, "wait": False})
+        code, r = self.call("POST", "/action", {"moves": list(moves)} if not extra else dict(moves[0], **extra))
+        self.assertEqual(code, 200, r)
+        return r, r["state"]
+
+    def test_numbers_stay_the_same(self):
+        r, s = self.play("shop", {"action": "sell", "idx": 1}, {"action": "sell", "idx": 3}, {"action": "buy", "idx": 1},
+                         {"action": "buy", "idx": 2}, {"action": "move", "from": 4, "to": 1}, {"action": "next"})
+        self.assertEqual((r["result"], r["not_done"], s["phase"]), ("ok", 0, "SELECTING_HAND"), r)
+        self.assertEqual((s["joker"], s["card"]), ("S1 J2 S2", "S3"))
+        self.assertIn("best_hands", s)
+
+    def test_card_already_gone(self):
+        r, s = self.play("shop", {"action": "sell", "idx": 1}, {"action": "sell", "idx": 1}, {"action": "next"})
+        self.assertEqual((r["result"], r["not_done"], s["joker"], s["phase"]), ("already_gone:joker 1", 1, "J2 J3", "SHOP"))
+
+    def test_failed_move_stops_the_list(self):
+        r, s = self.play("shop", {"action": "buy", "idx": 3}, {"action": "next"})
+        self.assertEqual((r["result"], r["not_done"], s["phase"]), ("too_expensive", 1, "SHOP"))
+
+    def test_stops_for_anything_new(self):
+        for move, why in (({"action": "reroll"}, "new_cards"), ({"action": "use", "idx": 2}, "new_cards"),
+                          ({"action": "buy", "kind": "booster", "idx": 1}, "PACK_OPEN")):
+            r, s = self.play("shop", move, {"action": "next"})
+            self.assertEqual((r["result"], r["not_done"]), ("stopped:" + why, 1), move)
+
+    def test_back_to_the_shop_after_a_pack(self):
+        self.play("shop", {"action": "buy", "kind": "booster", "idx": 1})
+        code, r = self.call("POST", "/action", {"moves": [{"action": "pick", "idx": 2}, {"action": "buy", "idx": 1},
+                                                          {"action": "next"}]})
+        self.assertEqual((r["result"], r["state"]["joker"], r["state"]["phase"]), ("ok", "J1 J2 J3 K2 S1", "SELECTING_HAND"))
+
+    def test_use_then_play(self):
+        r, s = self.play("round", {"action": "use", "idx": 1, "cards": [1]}, {"action": "play", "cards": [2, 4]})
+        self.assertEqual((r["result"], s["last"]), ("ok", "H2 H4"))
+
+    def test_play_cashes_out(self):
+        r, s = self.play("round", {"action": "play", "cards": "1,2"}, auto=True)
+        self.assertEqual((r["result"], s["phase"], s["money"]), ("ok", "SHOP", 17))
+        self.assertEqual(r["moves"][0]["note"], "scored 120, total 120 of 100, cashed out $7")
+
+    def test_without_auto_nothing_is_passed(self):
+        r, s = self.play("round", {"action": "play", "cards": "1,2"}, wait=True)
+        self.assertEqual(s["phase"], "ROUND_EVAL")
+
+    def test_unlock_popup_is_closed(self):
+        r, s = self.play("unlock", {"action": "play", "cards": "1"}, auto=True)
+        self.assertEqual((s["overlay"], s["phase"]), ("", "SHOP"))
+
+    def test_win_screen_is_not_passed(self):
+        r, s = self.play("final", {"action": "play", "cards": "1"}, auto=True)
+        self.assertEqual((s["overlay"], s["phase"]), ("win", "ROUND_EVAL"))
+
+    def test_next(self):
+        r, s = self.play("shop", {"action": "next", "skip": True})
+        self.assertEqual((r["result"], s["phase"], s["next_blind"]), ("ok", "BLIND_SELECT", "Boss"))
+        r, s = self.play("boss", {"action": "next", "skip": True})
+        self.assertEqual((r["result"], s["phase"]), ("cannot_skip_boss", "SHOP"))
+        r, s = self.play("tag", {"action": "next"})
+        self.assertEqual((r["result"], s["phase"]), ("stopped:PACK_OPEN", "PACK_OPEN"))
+
+    def test_bad_lists(self):
+        for body, error in (({"moves": []}, "bad_moves"), ({"moves": 3}, "bad_moves"), ({"moves": [{"action": "quit"}]}, "unknown_action"),
+                            ({"action": "next"}, "unknown_action"), ({"moves": [{"action": "sort"}] * 21}, "bad_moves")):
+            code, r = self.call("POST", "/action", body)
+            self.assertEqual((code, r["error"]), (400, error))
 
 
 if __name__ == "__main__":

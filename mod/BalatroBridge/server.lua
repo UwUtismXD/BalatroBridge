@@ -9,6 +9,10 @@
 --   GET  /deck
 --   POST /action  {"action": "...", ...params}  -> {"result": "...", "state": {...}}
 --        Replies once animations finish, unless the body has "wait": false.
+--   POST /action  {"moves": [{"action": "...", ...params}, ...]}
+--        Plays the moves in order and passes screens with nothing to decide (see turns.lua).
+--        One action with "auto": true does the same.
+-- GET /state?info=1 and both forms above add best_hands and draw_pile to the state.
 --
 -- new(o) takes:
 --   host, port, token
@@ -17,10 +21,13 @@
 --   log(msg)
 --   state()          latest state table and its age in seconds, or nil
 --   submit(cmd, cb)  start a command, false if one is already running; cb(result, data) when done
+--   turns, areas()   turns.lua and what it needs
+--   info()           extra state fields for players: best_hands, draw_pile
 
 local socket = require("socket")
 local now = socket.gettime
 
+local MAX_MOVES = 20
 local MAX_CLIENTS = 32
 local MAX_HEADER = 16384
 local MAX_BODY = 65536
@@ -36,6 +43,8 @@ local ACTIONS = {}
 for name in ([[play discard select sort move select_blind skip_blind reroll_boss cash_out shop_next
   reroll buy sell use pick skip_booster dismiss menu continue_run new_run load_profile
   create_profile]]):gmatch("%S+") do ACTIONS[name] = true end
+
+local TURN_ACTIONS = { next = true }  -- only in a list of moves, or with "auto"
 
 local QUERIES = { collection = { "set", "filter" }, profiles = {}, deck = {} }
 
@@ -84,9 +93,14 @@ local function new(o)
     c.deadline = now() + WRITE_TIMEOUT
   end
 
-  local function with_meta(s, age, timed_out)
+  local function with_meta(s, age, timed_out, info)
     local out = {}
     for k, v in pairs(s) do out[k] = v end
+    if info then
+      local ok, extra = pcall(o.info)
+      if ok then for k, v in pairs(extra) do out[k] = v end
+      else o.log("info error: " .. tostring(extra)) end
+    end
     out.age_s = math.floor(age * 100 + 0.5) / 100
     if age > STALE then out.stale = true end
     if timed_out then out.timed_out = true end
@@ -99,9 +113,10 @@ local function new(o)
   end
 
   -- Jobs run one at a time, in order, and each holds its turn until the game has settled.
-  local function enqueue(c, cmd, wait, is_query)
+  local function enqueue(c, job)
     if not game_ready() then return reply(c, 503, NO_GAME) end
-    S.queue[#S.queue + 1] = { c = c, cmd = cmd, wait = wait, is_query = is_query, deadline = now() + QUEUE_TIMEOUT }
+    job.c, job.deadline = c, now() + QUEUE_TIMEOUT
+    S.queue[#S.queue + 1] = job
     c.poll = function() end  -- the queue answers this one
   end
 
@@ -109,6 +124,16 @@ local function new(o)
     S.job = nil
     local s, age = o.state()
     reply(job.c, 200, { result = job.result, state = with_meta(s, age, timed_out) })
+  end
+
+  local function step_turn(job)
+    local out = job.turn()
+    if not out then return end
+    S.job = nil
+    local s, age = o.state()
+    out.state = with_meta(s, age, out.timed_out, true)
+    out.timed_out = nil
+    reply(job.c, 200, out)
   end
 
   local function step_jobs(t)
@@ -121,6 +146,7 @@ local function new(o)
     end
     local job = S.job
     if job then
+      if job.turn then return step_turn(job) end
       if not job.result then return end
       local s, age = o.state()
       if not (s.busy == "" or s.overlay ~= "") then job.calm_since = nil
@@ -131,6 +157,12 @@ local function new(o)
     end
     job = S.queue[1]
     if not job then return end
+    if job.moves then
+      table.remove(S.queue, 1)
+      S.job = job
+      job.turn = o.turns.new({ now = now, state = o.state, submit = o.submit, areas = o.areas, arr = o.arr }, job.moves)
+      return
+    end
     local taken = o.submit(job.cmd, function(result, data)
       job.result = result
       if job.is_query then
@@ -154,9 +186,32 @@ local function new(o)
     c.poll = function(t)
       local s, age = o.state()
       if not s then return reply(c, 503, { error = "no_state", hint = NO_GAME.hint }) end
-      if not any or phases[tostring(s.phase):upper()] then return reply(c, 200, with_meta(s, age)) end
+      if not any or phases[tostring(s.phase):upper()] then
+        return reply(c, 200, with_meta(s, age, false, q.info == "1"))
+      end
       if t >= give_up then return reply(c, 200, with_meta(s, age, true)) end
     end
+  end
+
+  local function truthy(v)
+    return not (v == nil or v == false or v == 0 or v == "0" or v == "false")
+  end
+
+  -- One action from a request as the plain strings the mod works with, or nil and its name if unknown.
+  local function to_command(data, turn)
+    if type(data) ~= "table" then return nil, tostring(data) end
+    local action = tostring(data.action or ""):match("^%s*(.-)%s*$")
+    if not (ACTIONS[action] or (turn and TURN_ACTIONS[action])) then return nil, action end
+    local cmd = {}
+    for k, v in pairs(data) do
+      if type(k) == "string" and k:match("^[%w_]+$") and k ~= "wait" and k ~= "seq" and k ~= "auto" then
+        if type(v) == "boolean" then v = v and "1" or "0"
+        elseif type(v) == "table" then v = table.concat(v, ",") end  -- "cards": [1, 3]
+        cmd[k] = tostring(v):gsub("[\r\n]", " ")
+      end
+    end
+    cmd.action = action
+    return cmd
   end
 
   local function post_action(c, body)
@@ -165,25 +220,26 @@ local function new(o)
     if not ok or type(data) ~= "table" or not body:match("^%s*{") then
       return reply(c, 400, { error = "bad_json", detail = ok and "body must be a JSON object" or tostring(data) })
     end
-    local action = tostring(data.action or ""):match("^%s*(.-)%s*$")
-    if not ACTIONS[action] then
-      local allowed = o.arr({})
-      for name in pairs(ACTIONS) do allowed[#allowed + 1] = name end
-      table.sort(allowed)
-      return reply(c, 400, { error = "unknown_action", action = action, allowed = allowed })
+    local list = data.moves
+    if list ~= nil and (type(list) ~= "table" or #list == 0 or #list > MAX_MOVES) then
+      return reply(c, 400, { error = "bad_moves", hint = "moves must be a list of 1 to " .. MAX_MOVES .. " actions" })
     end
-    local w = data.wait
-    local wait = not (w == false or w == 0 or w == "0" or w == "false")
-    local cmd = {}
-    for k, v in pairs(data) do
-      if type(k) == "string" and k:match("^[%w_]+$") and k ~= "wait" and k ~= "seq" then
-        if type(v) == "boolean" then v = v and "1" or "0"
-        elseif type(v) == "table" then v = table.concat(v, ",") end  -- "cards": [1, 3]
-        cmd[k] = tostring(v):gsub("[\r\n]", " ")
+    local turn = list ~= nil or truthy(data.auto)
+    local moves = {}
+    for i, m in ipairs(list or { data }) do
+      local cmd, bad = to_command(m, turn)
+      if not cmd then
+        local allowed = o.arr({})
+        for _, set in ipairs({ ACTIONS, turn and TURN_ACTIONS or {} }) do
+          for name in pairs(set) do allowed[#allowed + 1] = name end
+        end
+        table.sort(allowed)
+        return reply(c, 400, { error = "unknown_action", action = bad, allowed = allowed })
       end
+      moves[i] = cmd
     end
-    cmd.action = action
-    enqueue(c, cmd, wait, false)
+    if turn then return enqueue(c, { moves = moves }) end
+    enqueue(c, { cmd = moves[1], wait = data.wait == nil or truthy(data.wait) })
   end
 
   local function authorized(h)
@@ -209,7 +265,7 @@ local function new(o)
     if not QUERIES[name] then return get_state(c, q) end
     local cmd = { action = name }
     for _, k in ipairs(QUERIES[name]) do cmd[k] = q[k] end
-    enqueue(c, cmd, false, true)
+    enqueue(c, { cmd = cmd, is_query = true })
   end
 
   local function read_request(c)

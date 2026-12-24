@@ -6,22 +6,29 @@ description: "Play Balatro on another machine through the Balatro Bridge HTTP AP
 # Balatro Player
 
 A Balatro game on someone's PC is exposed as a small HTTP API. You read JSON state,
-send one action, and get the new state back. There are no screenshots or clicks.
+send one or more moves, and get the new state back. There are no screenshots or clicks.
 
 ## Connect
 
-The server runs inside the game, so it's up whenever the game is. Ask the human for the address and
-token if you don't have them (the mod saves the token in `token.txt` in its folder on the game PC):
+The server runs inside the game, so it's up whenever the game is. Log in once. The client checks the
+details and saves them, so later commands need nothing extra:
 
 ```bash
-export BALATRO_URL=http://<host-ip>:8765
-export BALATRO_TOKEN=<token>
+python3 scripts/client.py login http://<host-ip>:8765 <token>
 python3 scripts/client.py state
 ```
 
+Try `state` first: a login may already be saved. If it isn't, ask the human for the address and
+token (the mod saves the token in `token.txt` in its folder on the game PC). **Don't add `export`
+lines or the token to later commands.** Log in again only if you get `unauthorized` or the address changes.
+
 `scripts/client.py` needs only Python 3 (on Windows use `python` or `uv run`). Run it with
-`--help` for every command, or add `--json` for the raw data. To call the API directly, see
-`references/api.md`.
+`--help` for every command. To call the API directly, see `references/api.md`.
+
+**Use the normal output, not `--json`.** It shows everything you need to play in about 15 lines, and
+every action already prints the new state, so don't call `state` after one.
+
+If your home folder is wiped between sessions, set `BALATRO_CONFIG` to a file that persists.
 
 If the client reports `connection_failed`, `game_not_responding` or `STALE`, the game is closed, has
 crashed, or the mod isn't loaded. Stop and tell the human instead of retrying.
@@ -33,32 +40,36 @@ crashed, or the mod isn't loaded. Stop and tell the human instead of retrying.
 - **Never use `force=1` on `newrun` without permission.** It throws away a saved run.
 - **One player at a time.** There is one game. If the state changes without you acting, another
   agent or the human is playing: stop and ask.
-- **Keep the token private.** Don't put it in logs, files or messages.
+- **Keep the token private.** The client's own saved login is fine; don't put it in
+  other files, logs or messages.
 
 ## The loop
 
-An action's reply normally arrives after the animations finish, so its state is ready to use.
-Decide from `phase`:
+**Use as few turns as you can.** Each reply has everything for the next decision, so decide on all the
+moves you're sure of and send them together. A round usually takes a few hands plus one shop visit.
 
 | phase | what to do |
 |---|---|
 | `MAIN_MENU` | `continue` if `saved_game` is true, otherwise `newrun` |
-| `BLIND_SELECT` | read the boss and skip tags, then `blind` or `skip` |
-| `SELECTING_HAND` | `use` consumables, `discard`, or `play` |
-| `ROUND_EVAL` | `cashout` |
-| `SHOP` | `buy`, `sell`, `use`, `reroll`, then `shopnext` |
-| `PACK_OPEN` | `pick` until `pack_choices` runs out, or `skippack` |
+| `BLIND_SELECT` | `next` to play the blind, `next skip` to take its tag instead |
+| `SELECTING_HAND` | `play` or `discard`, with any `use` first: `do "use 1 3,4; play 1,2,3"` |
+| `SHOP` | everything in one go: `do "sell 2; buy 1; buyuse 2; next"` |
+| `PACK_OPEN` | `pick` until `pack_choices` runs out, or `skippack`. Carry on shopping in the same list: `do "pick 2; buy 1; next"` |
 | `GAME_OVER` | the run is lost: report it, then `newrun` or `menu` if asked |
 
-If `OVERLAY` shows:
+- **Winning a hand cashes out for you.** You land in the shop, with the score and the money earned in the reply.
+- **`next` goes from the shop straight into the next blind.** The shop already lists the coming blinds, their
+  boss effect and skip tags, so decide there.
+- **Numbers start at 1 and come from the last state you saw.** They stay valid for the whole list, even
+  after you sell or buy something. Items you gain are numbered after the ones you had.
+- **A list stops early** if a move fails, or if something appears that you haven't seen: a pack, a reroll or
+  new cards. The reply says what was done and what wasn't. So put `reroll` and `buy booster:1` last.
+- To reroll the boss (needs a voucher), leave with `shopnext`, then `rerollboss`.
 
-- `win`: you beat the run. `dismiss` continues into endless mode, `menu` leaves.
-- `popup`: usually an unlock message. `dismiss` it.
-- `game_over`: see the table.
+If `OVERLAY` shows `win`, you beat the run: `dismiss` continues into endless mode, `menu` leaves.
+Unlock popups close by themselves. If `popup` shows, the human probably has a menu open: ask before you `dismiss` it.
 
-**Indexes start at 1 and shift after every action.** Always take them from the latest state.
-
-If a result isn't `ok`, nothing was done. Read the reason, look at the state, and choose again.
+If a move isn't `ok`, that move did nothing. Read the reason, look at the state, and choose again.
 `busy:...` means animations ran long: wait a second and retry.
 
 ## Playing a hand
@@ -66,10 +77,10 @@ If a result isn't `ok`, nothing was done. Read the reason, look at the state, an
 Score = chips x mult. Only cards that are part of the poker hand score. Extra cards add nothing,
 though playing them does cycle them out of your hand.
 
-1. Compare options using `hand_levels` (your current chips and mult for each hand type).
-2. Unsure what a set of cards counts as? `select 1,3,5` previews the hand without playing it.
-   It also warns if the boss blind would block that hand.
-3. `deck` shows what's left to draw, which tells you if a flush or straight is worth chasing.
+1. `best hands` lists the strongest way to play each hand type, with its score **before jokers**. A lower
+   one can win if your jokers favour it. `BLOCKED` ones score nothing against this boss.
+2. `left to draw` shows what's still in the deck, which tells you if a flush or straight is worth chasing.
+3. Work out what you need: (target - score) / hands left. If a play wins now, take it.
 4. Discard towards a better hand while discards remain. Unused discards are usually worth nothing.
 5. Read every joker's `desc`. The text includes current values for scaling jokers.
 
